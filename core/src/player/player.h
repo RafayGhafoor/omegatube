@@ -113,8 +113,8 @@ private:
     // Serves a forward seek from the demuxed window when it can (see media/seek_window.h): no network round-trip.
     bool seek_from_queue(int64_t target);
     // The retained back-buffer's limits: as far back as we feed ahead, and half the buffer memory each way.
-    int64_t keep_behind_ms() const { return feed_ahead_.load(); }
-    int64_t history_byte_cap() const { return queue_bytes_cap_.load() / 2; }
+    int64_t keep_behind_ms() const { return keep_behind_.load(); }
+    int64_t history_byte_cap() const { return queue_bytes_cap_.load(); }   // the retained past is the seekable side
     int64_t lead_ms(Track& t);        // how far ahead of the playhead the TV's player was fed with this track
     bool track_finished(Track& t);    // nothing more will come from this track (end of the stream)
 
@@ -144,6 +144,8 @@ private:
     // How much lead the resume gate waits for. A seek served from the buffer already holds the data, so it resumes
     // on a fraction of the lead a network seek needs (which also starts the decode from the keyframe sooner).
     std::atomic<int64_t> resume_lead_ms_{2000};
+    // How far back the retained copy reaches: the buffer setting, so a seek anywhere in the grey bar is ours.
+    std::atomic<int64_t> keep_behind_{15000};
     std::atomic<bool> rebuffering_{false};   // held by us (not the user) because a track ran out of data
     Clock::time_point rebuffer_since_{}, rebuffer_grace_until_{};
     std::atomic<uint32_t> errors_{0}, stalls_{0};

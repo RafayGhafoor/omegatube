@@ -2294,6 +2294,21 @@ namespace OmegaTube.Ui
             if (p != IntPtr.Zero)
             {
                 Task.Run(() => NativeCore.PlayerSeek(p, target));
+                if (App.Config.Player.ShowStats)
+                {
+                    // Stats for nerds: after a seek, say which way it went, in the core's own words — "from the buffer
+                    // at 12000 …" or "needs the network (no keyframe at or before the target)". A fallback is then
+                    // visible the moment it happens instead of being hunted for in the overlay.
+                    UiGuard.Fire("PlayerScreen.seekVerdict", async () =>
+                    {
+                        await Task.Delay(700);
+                        string line = NativeCore.RecentLog(1);
+                        if (!string.IsNullOrEmpty(line) && line.IndexOf("seek", StringComparison.Ordinal) >= 0)
+                        {
+                            Toast(line.Trim());
+                        }
+                    });
+                }
             }
         }
 

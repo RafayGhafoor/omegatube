@@ -532,10 +532,17 @@ void Player::set_buffer(int64_t ahead_ms, int64_t queue_ms, int64_t queue_bytes)
     const int64_t bytes = queue_bytes <= 0 ? (48 << 20)
                           : queue_bytes < (8 << 20) ? (8 << 20)
                           : queue_bytes > (512 << 20) ? (512 << 20) : queue_bytes;
-    feed_ahead_ = ahead;
+    // The buffer setting sizes what WE hold, not what the TV's player is fed. Feeding the whole window into ESPlayer used
+    // to leave nothing here to seek in: the retained copy was byte-capped and trimmed from the front, so once the cap
+    // bit, the samples around the playhead were gone and a seek fell into the hole ("target is behind the buffer").
+    // A small, fixed feed window keeps ESPlayer smooth; the rest waits in our queue and is retained as it is played, so
+    // every point of the grey bar belongs to us and can serve a seek.
+    feed_ahead_ = std::min<int64_t>(ahead, 8000);
     queue_cap_ = queue;
     queue_bytes_cap_ = bytes;
-    OLOG("buffer: %lld ms ahead, queue %lld ms / %lld MB", static_cast<long long>(ahead / 1),
+    keep_behind_ = ahead;
+    OLOG("buffer: %lld ms kept behind, %lld ms fed to the TV, queue %lld ms / %lld MB",
+         static_cast<long long>(ahead), static_cast<long long>(feed_ahead_.load()),
          static_cast<long long>(queue), static_cast<long long>(bytes >> 20));
 }
 
