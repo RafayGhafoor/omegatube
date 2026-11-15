@@ -86,6 +86,10 @@ private:
         std::deque<media::Sample> queue;
         int64_t queued_ms = 0;
         size_t queued_bytes = 0;
+        // What has already been fed to the TV's player, kept so a seek inside that region (the larger half of the grey
+        // bar) can start here again instead of reopening the stream. Bounded by time and by the buffer memory setting.
+        std::deque<media::Sample> history;
+        size_t history_bytes = 0;
         bool demux_done = false;
         std::atomic<bool> ready_to_feed{false};
         std::atomic<bool> active{true};  // cleared to stop this track's threads (seek)
@@ -108,6 +112,9 @@ private:
     void update_rebuffering();
     // Serves a forward seek from the demuxed window when it can (see media/seek_window.h): no network round-trip.
     bool seek_from_queue(int64_t target);
+    // The retained back-buffer's limits: as far back as we feed ahead, and half the buffer memory each way.
+    int64_t keep_behind_ms() const { return feed_ahead_.load(); }
+    int64_t history_byte_cap() const { return queue_bytes_cap_.load() / 2; }
     int64_t lead_ms(Track& t);        // how far ahead of the playhead the TV's player was fed with this track
     bool track_finished(Track& t);    // nothing more will come from this track (end of the stream)
 

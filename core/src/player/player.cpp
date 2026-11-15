@@ -296,6 +296,8 @@ void Player::stop_track(Track& t) {
     t.queue.clear();
     t.queued_ms = 0;
     t.queued_bytes = 0;
+    t.history.clear();
+    t.history_bytes = 0;
     t.demux_done = false;
 }
 
@@ -463,6 +465,17 @@ void Player::feed_loop(Track& t) {
             break;
         }
         t.submitted_ms = s.pts_ms;
+        // Keep what we fed. ESPlayer takes a pointer to this buffer, so holding the sample also keeps that data alive;
+        // the retained span is what a seek can start from without touching the network.
+        t.history_bytes += s.data.size();
+        t.history.push_back(std::move(s));
+        const int64_t keep_from = position_ms_.load() - keep_behind_ms();
+        while (!t.history.empty() &&
+               (t.history_bytes > static_cast<size_t>(history_byte_cap()) ||
+                t.history.front().pts_ms + t.history.front().duration_ms < keep_from)) {
+            t.history_bytes -= t.history.front().data.size();
+            t.history.pop_front();
+        }
     }
 }
 
@@ -562,9 +575,12 @@ void Player::update_rebuffering() {
 
 bool Player::seek_from_queue(int64_t target) {
     std::scoped_lock lock(video_.mutex, audio_.mutex);
+    // history first, then the queue: together they are everything we hold, and the retained past is what makes a tap
+    // in the fed region (and a short step back) servable at all.
     auto entries = [](const Track& t) {
         std::vector<media::WindowEntry> v;
-        v.reserve(t.queue.size());
+        v.reserve(t.history.size() + t.queue.size());
+        for (const auto& s : t.history) v.push_back({s.pts_ms, s.duration_ms, s.key});
         for (const auto& s : t.queue) v.push_back({s.pts_ms, s.duration_ms, s.key});
         return v;
     };
@@ -574,13 +590,27 @@ bool Player::seek_from_queue(int64_t target) {
         OLOG("seek %lld: needs the network (%s)", static_cast<long long>(target), plan.why);
         return false;
     }
-    // Drop what comes before the samples we are about to feed, keeping the queue's accounting in step.
+    // Drop what comes before the anchor across history then queue; whatever history is left sits in front of the queue
+    // again, so the feed loop replays it from the anchor.
     auto drop = [](Track& t, size_t from) {
-        for (size_t i = 0; i < from && !t.queue.empty(); ++i) {
+        while (from > 0 && !t.history.empty()) {
+            t.history_bytes -= t.history.front().data.size();
+            t.history.pop_front();
+            --from;
+        }
+        while (from > 0 && !t.queue.empty()) {
             t.queued_ms -= t.queue.front().duration_ms;
             t.queued_bytes -= t.queue.front().data.size();
             t.queue.pop_front();
+            --from;
         }
+        while (!t.history.empty()) {
+            t.queue.push_front(std::move(t.history.back()));
+            t.queued_ms += t.queue.front().duration_ms;
+            t.queued_bytes += t.queue.front().data.size();
+            t.history.pop_back();
+        }
+        t.history_bytes = 0;
     };
     if (cfg_.use_video) drop(video_, plan.video_from);
     if (cfg_.use_audio) drop(audio_, plan.audio_from);

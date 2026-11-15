@@ -91,14 +91,22 @@ int main()
     {
         const int64_t feed_ahead = 12000;    // what the buffer setting fed
         const int64_t queued = 8000;         // what the demuxer still holds
-        // The queue only holds what lies beyond `submitted`, so a tap at 12100 (handed to the TV's player at 12000) is
-        // behind its front at 20000 even though the grey bar draws that far.
-        auto queue_region = track({20000, 20100, 20200, 20300}, 100, {1, 3});
-
-        check("a tap in the fed region cannot be served (bar over-promises)",
-              plan_seek(12100, queue_region, track({20000, 20100}, 100), true, true), false, 0, 0, "behind the buffer");
+        // With the back-buffer in place the window the planner sees spans retained past + queue, so a tap in the region
+        // that was handed to the TV's player IS servable — which is what the grey bar has always been drawing.
+        auto retained_then_queue = track({8000, 8100, 8200, 12000, 12100, 12200, 20000, 20100, 20200, 20300}, 100,
+                                        {0, 3, 6, 9});
+        // target 12100: the last video keyframe at or before it is 12000 (index 3), the audio sample covering it is 12100
+        check("a tap in the fed region is served from the back-buffer",
+              plan_seek(12100, retained_then_queue, retained_then_queue, true, true), true, 3, 4);
+        // target 8100 is behind the first queue sample: only the retained past can serve it (keyframe 8000, index 0)
+        check("a short step back is served from the back-buffer",
+              plan_seek(8100, retained_then_queue, retained_then_queue, true, true), true, 0, 1);
+        // Without retained data (a restart, or before the first seconds) the same tap still needs the network.
+        auto queue_only = track({20000, 20100, 20200, 20300}, 100, {1, 3});
+        check("no retained data: the same tap needs the network",
+              plan_seek(12100, queue_only, track({20000, 20100}, 100), true, true), false, 0, 0, "behind the buffer");
         check("a tap in the demuxed region is served",
-              plan_seek(20200, queue_region, track({20100, 20200, 20300}, 100), true, true), true, 1, 1);
+              plan_seek(20200, queue_only, track({20100, 20200, 20300}, 100), true, true), true, 1, 1);
         // Pacing must reach the target: feeding stops at position + feed_ahead, so pacing from the keyframe instead of
         // the target would stop short and stall (the bug that emptied the bar right after a seek).
         const int64_t anchor = 12000, target = 15000, small_feed = 2000;
