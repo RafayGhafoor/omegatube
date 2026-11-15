@@ -87,7 +87,7 @@ namespace OmegaTube.Ui
         private readonly View barA, barB;      // black bars where the video does not cover the screen (4:3, 21:9)
         private readonly View spinner;
         private readonly Animation spin;
-        private readonly View track, progressFill, playhead;
+        private readonly View track, bufferedFill, progressFill, playhead;
         private readonly StallRing headRing, stripRing;   // buffering mark: round the playhead, or on the thin strip
         private readonly View strip, stripFill;           // slides up from below the screen while stalled and the controls are hidden
         private readonly View stripDot;
@@ -257,6 +257,10 @@ namespace OmegaTube.Ui
             track = Widgets.Rounded(new Color(1, 1, 1, 0.3f), ProgressWidth, 6, 3);
             track.Position = new Position(ProgressX, TrackY);
             chrome.Add(track);
+            // YouTube's second, dimmer bar: how far ahead of the playhead the video is already held (the buffer setting
+            // is what decides that), so a seek forward visibly costs more or less. Under the accent fill.
+            bufferedFill = Widgets.Rounded(new Color(1, 1, 1, 0.42f), 0, 6, 3);
+            track.Add(bufferedFill);
             progressFill = Widgets.Rounded(Theme.Accent, 0, 6, 3);
             track.Add(progressFill);
             // An image, not a rounded View: Tizen 5.5 has no CornerRadius, so a rounded View is a square.
@@ -628,6 +632,21 @@ namespace OmegaTube.Ui
             long ahead = SecondsForPercent(options.BufferPercent, length) * 1000L;
             long bytes = options.BufferLimitMB > 0 ? options.BufferLimitMB * 1024L * 1024L : 0;
             NativeCore.PlayerSetBuffer(player, ahead, ahead + 10000, bytes);
+        }
+
+        // How far ahead of the playhead playback already holds data. The two tracks are downloaded and fed separately
+        // (see the core's feed_loop), so the smaller lead is the honest one: that is where playback would stall. A track
+        // that has not been fed yet (audio off, freshly seeked) reports nothing ahead and is ignored.
+        private long HeldAheadMs(long pos)
+        {
+            long video = stats.VideoSubmittedMs - pos;
+            long audio = stats.AudioSubmittedMs - pos;
+            long lead = video > 0 ? video : 0;
+            if (audio > 0 && audio < lead)
+            {
+                lead = audio;
+            }
+            return lead > 0 ? lead : 0;
         }
 
         // "1:02:03" / "12:34" -> ms; 0 when not a duration ("EN DIRECT", "MIX"...).
@@ -1210,6 +1229,7 @@ namespace OmegaTube.Ui
             }
             if (live)
             {
+                bufferedFill.SizeWidth = ProgressWidth;
                 progressFill.SizeWidth = ProgressWidth;
                 playhead.PositionX = ProgressX + ProgressWidth - PlayheadSize / 2;
                 timeLabel.Text = "● EN DIRECT";
@@ -1220,6 +1240,11 @@ namespace OmegaTube.Ui
             long dur = Math.Max(stats.DurationMs, 1);
             float fill = (float)(ProgressWidth * Math.Min(1.0, pos / (double)dur));
             progressFill.SizeWidth = fill;
+            // A pending seek shows where we are going, not what we hold: the fed position still belongs to the old
+            // stream, so the bar would jump to the wrong place.
+            long held = pendingSeekMs >= 0 ? 0 : HeldAheadMs(pos);
+            float buffered = (float)(ProgressWidth * Math.Min(1.0, (pos + held) / (double)dur));
+            bufferedFill.SizeWidth = buffered > fill ? buffered : fill;   // never shorter than what has been played
             playhead.PositionX = ProgressX + fill - PlayheadSize / 2;
             timeLabel.Text = pendingSeekMs >= 0 ? $"{Format(pos)}   ({SignedSeconds(pendingSeekMs - stats.PositionMs)})" : Format(pos);
             durationLabel.Text = Format(stats.DurationMs);
@@ -1540,6 +1565,7 @@ namespace OmegaTube.Ui
             playhead.Scale = onTimeline ? new Vector3(1.6f, 1.6f, 1f) : Vector3.One;
             track.SizeHeight = onTimeline ? 10 : 6;
             progressFill.SizeHeight = track.SizeHeight;
+            bufferedFill.SizeHeight = track.SizeHeight;
             UpdateChrome(DateTime.Now);
         }
 
