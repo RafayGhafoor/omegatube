@@ -106,6 +106,8 @@ private:
     void feed_loop(Track& t);
     void control_loop();
     void update_rebuffering();
+    // Serves a forward seek from the demuxed window when it can (see media/seek_window.h): no network round-trip.
+    bool seek_from_queue(int64_t target);
     int64_t lead_ms(Track& t);        // how far ahead of the playhead the TV's player was fed with this track
     bool track_finished(Track& t);    // nothing more will come from this track (end of the stream)
 
@@ -130,6 +132,8 @@ private:
     // How far ahead of the playhead we feed the TV (see feed_loop). Live-changeable: the buffer setting is a share
     // of the video's length, so it differs per video and the user can change it from the player's menu mid-video.
     std::atomic<int64_t> feed_ahead_{15000}, queue_cap_{30000}, queue_bytes_cap_{48u << 20};
+    // Bumped on every seek: a sample the feed loop already popped belongs to the old position and is dropped.
+    std::atomic<uint32_t> seek_gen_{0};
     std::atomic<bool> rebuffering_{false};   // held by us (not the user) because a track ran out of data
     Clock::time_point rebuffer_since_{}, rebuffer_grace_until_{};
     std::atomic<uint32_t> errors_{0}, stalls_{0};

@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "media/seek_window.h"
 #include "net/http.h"
 #include "util/log.h"
 
@@ -307,12 +308,20 @@ bool Player::seek(int64_t ms) {
     int64_t target = ms;
     auto t0 = Clock::now();
 
+    // Fast path: if the target is inside the window the demuxer is holding, restart playback from the keyframe in that
+    // window instead of reopening the stream. This is what makes a tap inside the buffered range instant.
+    if (seek_from_queue(target)) {
+        OLOG("seek %lld: served from the buffer (no network), threads untouched", static_cast<long long>(target));
+        return true;
+    }
+
     Track* tracks[] = {&video_, &audio_};
     bool use[] = {cfg_.use_video, cfg_.use_audio};
     for (int i = 0; i < 2; ++i)
         if (use[i]) stop_track(*tracks[i]);
 
     for (Track* t : tracks) t->ready_to_feed = false;
+    ++seek_gen_;
     feed_from_ms_ = target;
     eos_ = false;
     seek_pending_ = true;
@@ -407,6 +416,7 @@ void Player::feed_loop(Track& t) {
     OLOG("%s feed: start", stream_name(t.type));
     while (running_ && t.active) {
         media::Sample s;
+        const uint32_t gen = seek_gen_.load();
         {
             std::unique_lock<std::mutex> lock(t.mutex);
             t.cv.wait(lock, [&] { return !running_ || !t.active || !t.queue.empty() || t.demux_done; });
@@ -424,6 +434,8 @@ void Player::feed_loop(Track& t) {
             t.cv.notify_all();
         }
 
+        // A seek landed while this sample was in flight: it belongs to the position we just left.
+        if (gen != seek_gen_.load()) continue;
         // Pace submission on the playback clock so ESPlayer never holds more than feed_ahead_ms
         // (keeps memory bounded and makes seeks / quality switches cheap). Paused => clock frozen => we wait.
         while (running_ && t.active && s.pts_ms > position_ms_ + feed_ahead_.load()) sleep_ms(20);
@@ -543,6 +555,54 @@ void Player::update_rebuffering() {
     if (held > longest_stall_ms_) longest_stall_ms_ = held;
     api_->resume(handle_);
     OLOG("rebuffering: playback resumed after %lld ms%s", static_cast<long long>(held), ready ? "" : " (gave up waiting)");
+}
+
+bool Player::seek_from_queue(int64_t target) {
+    std::scoped_lock lock(video_.mutex, audio_.mutex);
+    auto entries = [](const Track& t) {
+        std::vector<media::WindowEntry> v;
+        v.reserve(t.queue.size());
+        for (const auto& s : t.queue) v.push_back({s.pts_ms, s.duration_ms, s.key});
+        return v;
+    };
+    const media::SeekPlan plan =
+        media::plan_seek(target, entries(video_), entries(audio_), cfg_.use_video, cfg_.use_audio);
+    if (!plan.from_queue) {
+        OLOG("seek %lld: needs the network (%s)", static_cast<long long>(target), plan.why);
+        return false;
+    }
+    // Drop what comes before the samples we are about to feed, keeping the queue's accounting in step.
+    auto drop = [](Track& t, size_t from) {
+        for (size_t i = 0; i < from && !t.queue.empty(); ++i) {
+            t.queued_ms -= t.queue.front().duration_ms;
+            t.queued_bytes -= t.queue.front().data.size();
+            t.queue.pop_front();
+        }
+    };
+    if (cfg_.use_video) drop(video_, plan.video_from);
+    if (cfg_.use_audio) drop(audio_, plan.audio_from);
+    const int64_t anchor = cfg_.use_video && !video_.queue.empty() ? video_.queue.front().pts_ms : target;
+
+    ++seek_gen_;
+    feed_from_ms_ = target;
+    eos_ = false;
+    seek_pending_ = true;
+    position_ms_ = anchor;   // the feed loop paces from what it is about to submit, not from the target
+    stall_grace_until_ms_ = ms_since(started_at_) + 3000;
+    video_.submitted_ms = anchor;
+    audio_.submitted_ms = target;
+    const int rc = api_->seek(handle_, static_cast<uint64_t>(target));
+    if (!paused_) {
+        const bool already_held = rebuffering_.exchange(true);
+        rebuffer_since_ = Clock::now();
+        if (!already_held) api_->pause(handle_);
+    }
+    video_.cv.notify_all();
+    audio_.cv.notify_all();
+    OLOG("seek %lld: from the buffer at %lld, %lld ms of video and %lld ms of audio kept, esp %d",
+         static_cast<long long>(target), static_cast<long long>(anchor),
+         static_cast<long long>(video_.queued_ms), static_cast<long long>(audio_.queued_ms), rc);
+    return rc == 0;
 }
 
 int64_t Player::lead_ms(Track& t) { return t.submitted_ms - position_ms_; }
