@@ -89,7 +89,7 @@ namespace OmegaTube.Ui
         private readonly Animation spin;
         private readonly View track, bufferedFill, progressFill, playhead;
         private readonly StallRing headRing, stripRing;   // buffering mark: round the playhead, or on the thin strip
-        private readonly View strip, stripFill;           // slides up from below the screen while stalled and the controls are hidden
+        private readonly View strip, stripFill, stripBuffered;   // slides up from below the screen while stalled and the controls are hidden
         private readonly View stripDot;
         private Animation stripSlide;
         private bool stalled;
@@ -300,6 +300,9 @@ namespace OmegaTube.Ui
             View stripTrack = Widgets.Box(new Color(1, 1, 1, 0.3f), 1920, StripBarHeight);
             stripTrack.PositionY = StripRise / 2 - StripBarHeight / 2;
             strip.Add(stripTrack);
+            // The same second bar as the seek bar: what is held ahead of the playhead, under the accent fill.
+            stripBuffered = Widgets.Box(new Color(1, 1, 1, 0.42f), 0, StripBarHeight);
+            stripTrack.Add(stripBuffered);
             stripFill = Widgets.Box(Theme.Accent, 0, StripBarHeight);
             stripTrack.Add(stripFill);
             stripDot = new ImageView { ResourceUrl = Theme.Image("playhead_dot"), Size = new Size(PlayheadSize, PlayheadSize), Color = Theme.Accent,
@@ -632,6 +635,14 @@ namespace OmegaTube.Ui
             long ahead = SecondsForPercent(options.BufferPercent, length) * 1000L;
             long bytes = options.BufferLimitMB > 0 ? options.BufferLimitMB * 1024L * 1024L : 0;
             NativeCore.PlayerSetBuffer(player, ahead, ahead + 10000, bytes);
+        }
+
+        // How much of the timeline is held: what has been played plus what the buffer holds ahead of it.
+        private double BufferedFraction()
+        {
+            long pos = pendingSeekMs >= 0 ? pendingSeekMs : stats.PositionMs;
+            long held = pendingSeekMs >= 0 ? 0 : HeldAheadMs(pos);
+            return Math.Min(1.0, (pos + held) / (double)Math.Max(stats.DurationMs, 1));
         }
 
         // How far ahead of the playhead playback already holds data. The two tracks are downloaded and fed separately
@@ -1191,6 +1202,7 @@ namespace OmegaTube.Ui
             {
                 float x = (float)(1920 * PlayedFraction());
                 stripFill.SizeWidth = x;
+                stripBuffered.SizeWidth = (float)(1920 * BufferedFraction());
                 stripDot.Position = new Position(x, StripRise / 2f);
                 stripRing.Position = new Position(x, StripRise / 2f);
             }
