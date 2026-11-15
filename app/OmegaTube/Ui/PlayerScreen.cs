@@ -650,12 +650,12 @@ namespace OmegaTube.Ui
         // that has not been fed yet (audio off, freshly seeked) reports nothing ahead and is ignored.
         private long HeldAheadMs(long pos)
         {
-            long video = stats.VideoSubmittedMs - pos;
-            long audio = stats.AudioSubmittedMs - pos;
+            long video = stats.VideoSubmittedMs + stats.VideoQueuedMs - pos;
+            long audio = stats.AudioSubmittedMs + stats.AudioQueuedMs - pos;
             long lead = video > 0 ? video : 0;
             if (audio > 0 && audio < lead)
             {
-                lead = audio;
+                lead = audio;   // the track that would stall first is the honest answer
             }
             return lead > 0 ? lead : 0;
         }
@@ -1202,7 +1202,10 @@ namespace OmegaTube.Ui
             {
                 float x = (float)(1920 * PlayedFraction());
                 stripFill.SizeWidth = x;
-                stripBuffered.SizeWidth = (float)(1920 * BufferedFraction());
+                if (pendingSeekMs < 0)
+                {
+                    stripBuffered.SizeWidth = (float)(1920 * BufferedFraction());
+                }
                 stripDot.Position = new Position(x, StripRise / 2f);
                 stripRing.Position = new Position(x, StripRise / 2f);
             }
@@ -1254,9 +1257,15 @@ namespace OmegaTube.Ui
             progressFill.SizeWidth = fill;
             // A pending seek shows where we are going, not what we hold: the fed position still belongs to the old
             // stream, so the bar would jump to the wrong place.
-            long held = pendingSeekMs >= 0 ? 0 : HeldAheadMs(pos);
-            float buffered = (float)(ProgressWidth * Math.Min(1.0, (pos + held) / (double)dur));
-            bufferedFill.SizeWidth = buffered > fill ? buffered : fill;   // never shorter than what has been played
+            // While a seek is pending the fed position still belongs to the old stream, so the bar keeps what it last
+            // showed (YouTube leaves its buffered range up during a seek) and is recomputed the moment the core reports
+            // the new position.
+            if (pendingSeekMs < 0)
+            {
+                long held = HeldAheadMs(pos);
+                float buffered = (float)(ProgressWidth * Math.Min(1.0, (pos + held) / (double)dur));
+                bufferedFill.SizeWidth = buffered > fill ? buffered : fill;   // never shorter than what has been played
+            }
             playhead.PositionX = ProgressX + fill - PlayheadSize / 2;
             timeLabel.Text = pendingSeekMs >= 0 ? $"{Format(pos)}   ({SignedSeconds(pendingSeekMs - stats.PositionMs)})" : Format(pos);
             durationLabel.Text = Format(stats.DurationMs);

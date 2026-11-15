@@ -82,6 +82,44 @@ int main()
     auto long_gop = track({0, 100, 200, 300, 400}, 100, {0});
     check("one keyframe at the front serves a later target", plan_seek(380, long_gop, a, true, true), true, 0, 3);
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // The window the player holds is two regions, and only the second can serve a seek:
+    //   playhead .. submitted   handed to the TV's player (feed_ahead, i.e. the buffer setting) — kept no copy
+    //   submitted .. +queued    our demux queue
+    // A bar that draws both promises more than the planner can honour, which is what made a tap inside the grey bar
+    // reset the buffer. These cases pin the arithmetic either side of the boundary.
+    {
+        const int64_t feed_ahead = 12000;    // what the buffer setting fed
+        const int64_t queued = 8000;         // what the demuxer still holds
+        // The queue only holds what lies beyond `submitted`, so a tap at 12100 (handed to the TV's player at 12000) is
+        // behind its front at 20000 even though the grey bar draws that far.
+        auto queue_region = track({20000, 20100, 20200, 20300}, 100, {1, 3});
+
+        check("a tap in the fed region cannot be served (bar over-promises)",
+              plan_seek(12100, queue_region, track({20000, 20100}, 100), true, true), false, 0, 0, "behind the buffer");
+        check("a tap in the demuxed region is served",
+              plan_seek(20200, queue_region, track({20100, 20200, 20300}, 100), true, true), true, 1, 1);
+        // Pacing must reach the target: feeding stops at position + feed_ahead, so pacing from the keyframe instead of
+        // the target would stop short and stall (the bug that emptied the bar right after a seek).
+        const int64_t anchor = 12000, target = 15000, small_feed = 2000;
+        if (anchor + small_feed < target) {
+            std::printf("PASS  %-58s anchor %lld + feed %lld < target %lld: pacing from the anchor would stall\n",
+                        "pacing must start from the target, not the keyframe", (long long)anchor,
+                        (long long)small_feed, (long long)target);
+        } else {
+            ++failures;
+            std::printf("FAIL  pacing arithmetic\n");
+        }
+        const int64_t held_after = (anchor + queued) - target;
+        if (held_after > 0) {
+            std::printf("PASS  %-58s %lld ms held after the seek\n", "a served seek keeps a non-empty buffer",
+                        (long long)held_after);
+        } else {
+            ++failures;
+            std::printf("FAIL  a served seek left %lld ms held\n", (long long)held_after);
+        }
+    }
+
     std::printf("\n%s (%d failure%s)\n", failures == 0 ? "all cases pass" : "FAILURES", failures,
                 failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

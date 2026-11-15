@@ -134,6 +134,9 @@ private:
     std::atomic<int64_t> feed_ahead_{15000}, queue_cap_{30000}, queue_bytes_cap_{48u << 20};
     // Bumped on every seek: a sample the feed loop already popped belongs to the old position and is dropped.
     std::atomic<uint32_t> seek_gen_{0};
+    // How much lead the resume gate waits for. A seek served from the buffer already holds the data, so it resumes
+    // on a fraction of the lead a network seek needs (which also starts the decode from the keyframe sooner).
+    std::atomic<int64_t> resume_lead_ms_{2000};
     std::atomic<bool> rebuffering_{false};   // held by us (not the user) because a track ran out of data
     Clock::time_point rebuffer_since_{}, rebuffer_grace_until_{};
     std::atomic<uint32_t> errors_{0}, stalls_{0};
