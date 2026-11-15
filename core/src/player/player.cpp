@@ -35,6 +35,9 @@ bool video_mime(media::Codec c, esp::VideoMime& out) {
 }  // namespace
 
 Player::Player(PlayerConfig cfg) : cfg_(std::move(cfg)) {
+    feed_ahead_ = cfg_.feed_ahead_ms;
+    queue_cap_ = cfg_.max_queue_ms;
+    queue_bytes_cap_ = static_cast<int64_t>(cfg_.max_queue_bytes);
     video_.type = esp::STREAM_VIDEO;
     video_.url = cfg_.video_url;
     audio_.type = esp::STREAM_AUDIO;
@@ -378,7 +381,8 @@ void Player::demux_loop(Track& t, media::Demuxer* reader_raw, net::StreamSource*
         {
             std::unique_lock<std::mutex> lock(t.mutex);
             t.cv.wait(lock, [&] {
-                return !running_ || !t.active || (t.queued_ms < cfg_.max_queue_ms && t.queued_bytes < cfg_.max_queue_bytes);
+                return !running_ || !t.active ||
+                       (t.queued_ms < queue_cap_.load() && static_cast<int64_t>(t.queued_bytes) < queue_bytes_cap_.load());
             });
         }
         if (!running_ || !t.active) break;
@@ -422,7 +426,7 @@ void Player::feed_loop(Track& t) {
 
         // Pace submission on the playback clock so ESPlayer never holds more than feed_ahead_ms
         // (keeps memory bounded and makes seeks / quality switches cheap). Paused => clock frozen => we wait.
-        while (running_ && t.active && s.pts_ms > position_ms_ + cfg_.feed_ahead_ms) sleep_ms(20);
+        while (running_ && t.active && s.pts_ms > position_ms_ + feed_ahead_.load()) sleep_ms(20);
         if (!running_ || !t.active) break;
         // After a seek (or a live start) the audio segment starts a bit before the video keyframe.
         if (s.pts_ms < 0 || (t.type == esp::STREAM_AUDIO && s.pts_ms < feed_from_ms_)) continue;
@@ -496,6 +500,19 @@ void Player::control_loop() {
 // unit: when either track has less than kStarveMs fed ahead of the playhead, hold playback (the clock stops, so
 // does the progress bar) and carry on once both have kResumeMs again. The hold gives up after kMaxHoldMs and tries
 // anyway, so a stuck connection never leaves the player held for ever.
+void Player::set_buffer(int64_t ahead_ms, int64_t queue_ms, int64_t queue_bytes) {
+    const int64_t ahead = ahead_ms < 1000 ? 1000 : (ahead_ms > 120000 ? 120000 : ahead_ms);
+    const int64_t queue = queue_ms < ahead + 5000 ? ahead + 5000 : queue_ms;
+    const int64_t bytes = queue_bytes <= 0 ? (48 << 20)
+                          : queue_bytes < (8 << 20) ? (8 << 20)
+                          : queue_bytes > (512 << 20) ? (512 << 20) : queue_bytes;
+    feed_ahead_ = ahead;
+    queue_cap_ = queue;
+    queue_bytes_cap_ = bytes;
+    OLOG("buffer: %lld ms ahead, queue %lld ms / %lld MB", static_cast<long long>(ahead / 1),
+         static_cast<long long>(queue), static_cast<long long>(bytes >> 20));
+}
+
 void Player::update_rebuffering() {
     constexpr int64_t kStarveMs = 200, kResumeMs = 2000, kMaxHoldMs = 10000, kStartGraceMs = 1500;
     if (paused_ || eos_ || seek_pending_ || !prepared_) return;

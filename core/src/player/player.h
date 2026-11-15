@@ -66,6 +66,9 @@ public:
     // Jumps to the keyframe segment at or before `ms`. Returns false if not seekable (yet).
     bool seek(int64_t ms);
     bool set_rate(double rate);
+    // Read-ahead, live: how far ahead of the playhead we feed the TV, plus the demuxer caps that must hold it.
+    void set_buffer(int64_t ahead_ms, int64_t queue_ms, int64_t queue_bytes);
+    int64_t buffer_ahead_ms() const { return feed_ahead_.load(); }
     PlayerStats stats();
     // 0 while preparing, 1 prepared, -1 prepare failed.
     int prepare_result() const { return prepared_ ? 1 : (prepare_failed_ ? -1 : 0); }
@@ -124,6 +127,9 @@ private:
     Track video_, audio_;
     std::atomic<bool> running_{false};
     std::atomic<bool> prepared_{false}, prepare_failed_{false}, paused_{false}, eos_{false};
+    // How far ahead of the playhead we feed the TV (see feed_loop). Live-changeable: the buffer setting is a share
+    // of the video's length, so it differs per video and the user can change it from the player's menu mid-video.
+    std::atomic<int64_t> feed_ahead_{15000}, queue_cap_{30000}, queue_bytes_cap_{48u << 20};
     std::atomic<bool> rebuffering_{false};   // held by us (not the user) because a track ran out of data
     Clock::time_point rebuffer_since_{}, rebuffer_grace_until_{};
     std::atomic<uint32_t> errors_{0}, stalls_{0};

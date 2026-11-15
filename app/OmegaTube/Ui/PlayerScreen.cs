@@ -43,7 +43,7 @@ namespace OmegaTube.Ui
             public TextLabel Label;
             public bool Active;      // subscribed / liked / disliked
         }
-        private enum Action { Restart, Rewind, PlayPause, Forward, Next, Skip, Captions, Audio, Speed, Quality, Loop, Stats }
+        private enum Action { Restart, Rewind, PlayPause, Forward, Next, Skip, Captions, Audio, Speed, Quality, Loop, Buffer, Stats }
 
         private class Button
         {
@@ -283,6 +283,7 @@ namespace OmegaTube.Ui
             AddRightButton(Action.Stats, "stats");
             AddRightButton(Action.Loop, "repeat");
             AddRightButton(Action.Quality, "quality");
+            AddRightButton(Action.Buffer, "buffer");
             AddRightButton(Action.Speed, "speed");
             AddRightButton(Action.Audio, "audio_track").Available = false;      // until the video has several
             AddRightButton(Action.Captions, "subtitles").Available = false;     // until the video has some
@@ -464,6 +465,7 @@ namespace OmegaTube.Ui
             }
             info = YouTube.Playback(player);
             live = info.Live;
+            ApplyBuffer();
             if (item.IsList && info.Title.Length > 0)
             {
                 titleLabel.Text = info.Title;   // the card showed the list's name
@@ -586,6 +588,46 @@ namespace OmegaTube.Ui
             long remote = v.WatchedPercent > 0 && v.WatchedPercent < 95 && duration > 0 ? duration * v.WatchedPercent / 100 : 0;
             long start = Math.Max(local, remote);
             return start > 30000 && (duration <= 0 || start < duration - 30000) ? start : 0;
+        }
+
+        // The buffer setting is a share of the video's length (AppConfig.PlayerOptions.BufferSecondsFor), clamped so
+        // that a three-minute clip is not asked for 30 s and a two-hour film not for two minutes. The memory ceiling
+        // rides along as the core's queue byte cap.
+        private double LengthSeconds()
+        {
+            long ms = stats.DurationMs;
+            if (ms <= 0)
+            {
+                ms = ParseDuration(item != null ? item.Duration : null);   // the card's text, before the core knows
+            }
+            return ms / 1000.0;
+        }
+
+        private int SecondsForPercent(int percent, double lengthSeconds)
+        {
+            if (lengthSeconds <= 1)
+            {
+                return 10;
+            }
+            double s = lengthSeconds * percent / 100.0;
+            return (int)Math.Min(PlayerOptions.MaxBufferSeconds, Math.Max(PlayerOptions.MinBufferSeconds, s));
+        }
+
+        private bool bufferKnowsLength;   // the first apply may not know the length yet (see the stats poll)
+
+        // Applies the buffer setting to the running player (and again whenever the user changes it).
+        private void ApplyBuffer()
+        {
+            if (player == IntPtr.Zero)
+            {
+                return;
+            }
+            PlayerOptions options = App.Config.Player;
+            double length = LengthSeconds();
+            bufferKnowsLength = length > 1;
+            long ahead = SecondsForPercent(options.BufferPercent, length) * 1000L;
+            long bytes = options.BufferLimitMB > 0 ? options.BufferLimitMB * 1024L * 1024L : 0;
+            NativeCore.PlayerSetBuffer(player, ahead, ahead + 10000, bytes);
         }
 
         // "1:02:03" / "12:34" -> ms; 0 when not a duration ("EN DIRECT", "MIX"...).
@@ -1003,6 +1045,10 @@ namespace OmegaTube.Ui
                 {
                     playbackStarted = true;
                     chromeUntil = now.AddSeconds(App.Config.Player.OsdTimeoutSeconds);
+                }
+                if (!bufferKnowsLength && stats.DurationMs > 0)
+                {
+                    ApplyBuffer();   // the length arrived: the share of it can be computed properly now
                 }
                 if (stats.State == 3 && (now - lastSave).TotalSeconds > 10)
                 {
@@ -1846,6 +1892,7 @@ namespace OmegaTube.Ui
                 case Action.Audio:
                 case Action.Speed:
                 case Action.Quality:
+                case Action.Buffer:
                     OpenPanel(action);
                     break;
                 case Action.Loop:
@@ -1911,6 +1958,19 @@ namespace OmegaTube.Ui
                     foreach (double s in Speeds)
                     {
                         items.Add(new ListPanel.Item { Text = SpeedLabel(s), Checked = s == sessionSpeed });
+                    }
+                    break;
+                case Action.Buffer:
+                    title = T("Buffer ahead");
+                    width = 720;
+                    foreach (int pct in PlayerOptions.BufferPercents)
+                    {
+                        items.Add(new ListPanel.Item
+                        {
+                            Text = T("{0}% of the video", pct),
+                            Detail = T("{0} s of lead on this video", SecondsForPercent(pct, LengthSeconds())),
+                            Checked = pct == App.Config.Player.BufferPercent,
+                        });
                     }
                     break;
                 case Action.Quality:
@@ -2016,6 +2076,16 @@ namespace OmegaTube.Ui
                         Toast(sessionSpeed == 1.0 ? T("Normal speed") : T("Speed {0}", SpeedLabel(sessionSpeed)));
                     }
                     break;
+                case Action.Buffer:
+                {
+                    // Live: the core reads its read-ahead target as it feeds, so no restart is needed.
+                    int pct = PlayerOptions.BufferPercents[i];
+                    App.Config.Player.BufferPercent = pct;
+                    App.Config.Save();
+                    ApplyBuffer();
+                    Toast(T("{0} s of lead", SecondsForPercent(pct, LengthSeconds())));
+                    break;
+                }
                 case Action.Quality:
                     VideoQuality q = PanelQualities()[i];
                     if (info.Current == null || q.Height != info.Current.Height)
