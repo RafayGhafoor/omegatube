@@ -42,9 +42,10 @@ namespace OmegaTube.Config
         // The ceiling it may not exceed, in MB: a share of a very large file (or a high bitrate) would otherwise ask
         // an older TV to hold hundreds of megabytes. 0 keeps the core's own default (48 MB).
         public int BufferLimitMB = 0;
-        // 60 s rather than 30: a share of a two-hour film hits the ceiling at 1%, so a low cap makes the percentage
-        // meaningless. The memory limit is the real guard for what the TV may hold.
-        public const int MinBufferSeconds = 5, MaxBufferSeconds = 60;
+        // The ceiling is 120 s rather than 30: a share of a long video hits a low cap immediately (1% of a two-hour
+        // film is already 72 s), which would make the higher percentages meaningless. The memory limit is the real
+        // guard for what the TV may hold, and the core clamps anything beyond 120 s anyway.
+        public const int MinBufferSeconds = 5, MaxBufferSeconds = 120;
         // Video codec preference for the core ("avc1" H.264, "vp9", "av01" AV1). Above 1080p YouTube has no H.264.
         public string Codecs = "avc1,vp9";
         public bool Autoplay = true;        // at the end of a video, play the first suggestion (after a countdown)
@@ -56,7 +57,7 @@ namespace OmegaTube.Config
         // Audio language for dubbed videos ("" = the original track).
         public string AudioLang = "";
 
-        public static readonly int[] BufferPercents = { 1, 2, 5, 10 };
+        public static readonly int[] BufferPercents = { 1, 2, 5, 10, 20, 30 };
         public static readonly int[] BufferLimitsMB = { 0, 100, 200, 300, 500 };
 
         // The read-ahead this asks for on a video of this length: the share, clamped both ways — below the floor a

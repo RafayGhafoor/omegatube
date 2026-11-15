@@ -314,7 +314,7 @@ namespace OmegaTube.Ui
                          }));
             // Our own addition: how far ahead the core reads, as a share of the video, and the memory ceiling it may
             // not exceed (a share of a very large file would otherwise ask an older TV to hold hundreds of MB).
-            l.Add(Choice(T("Buffer ahead"), T("A share of the video's length, kept between 5 and 30 seconds"),
+            l.Add(Choice(T("Buffer ahead"), T("A share of the video's length, kept between 5 and 120 seconds"),
                          () => T("{0}% of the video", P.BufferPercent),
                          d =>
                          {
