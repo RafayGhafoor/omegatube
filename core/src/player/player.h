@@ -146,6 +146,10 @@ private:
     std::atomic<int64_t> resume_lead_ms_{2000};
     // How far back the retained copy reaches: the buffer setting, so a seek anywhere in the grey bar is ours.
     std::atomic<int64_t> keep_behind_{15000};
+    // Where "enough to resume" is measured from. A buffer-served seek feeds from a keyframe behind the target, so
+    // waiting for 400 ms past the target means waiting for the feed to crawl through the whole GOP first; 0 means
+    // "use the position" (the normal case).
+    std::atomic<int64_t> lead_base_ms_{0};
     std::atomic<bool> rebuffering_{false};   // held by us (not the user) because a track ran out of data
     Clock::time_point rebuffer_since_{}, rebuffer_grace_until_{};
     std::atomic<uint32_t> errors_{0}, stalls_{0};

@@ -325,6 +325,7 @@ bool Player::seek(int64_t ms) {
     for (Track* t : tracks) t->ready_to_feed = false;
     ++seek_gen_;
     resume_lead_ms_ = 2000;   // the data has to come over the network again
+    lead_base_ms_ = 0;
     feed_from_ms_ = target;
     eos_ = false;
     seek_pending_ = true;
@@ -568,11 +569,13 @@ void Player::update_rebuffering() {
         return;
     }
     bool ready = true;
+    const int64_t base = lead_base_ms_.load() > 0 ? lead_base_ms_.load() : position_ms_.load();
     for (Track* t : tracks)
-        if (t && !track_finished(*t) && lead_ms(*t) < kResumeMs) ready = false;
+        if (t && !track_finished(*t) && t->submitted_ms.load() - base < kResumeMs) ready = false;
     const int64_t held = std::chrono::duration_cast<std::chrono::milliseconds>(now - rebuffer_since_).count();
     if (!ready && held < kMaxHoldMs) return;
     rebuffering_ = false;
+    lead_base_ms_ = 0;
     resume_lead_ms_ = 2000;   // back to the conservative gate: only a buffer-served seek lowers it
     rebuffer_grace_until_ = now + std::chrono::milliseconds(1000);   // let the feed settle before judging again
     if (held > longest_stall_ms_) longest_stall_ms_ = held;
@@ -638,6 +641,7 @@ bool Player::seek_from_queue(int64_t target) {
     const int rc = api_->seek(handle_, static_cast<uint64_t>(target));
     const long long seek_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - seek_start).count();
     resume_lead_ms_ = 400;   // the data is already here: do not wait for two seconds of it
+    lead_base_ms_ = anchor;  // and resume once the anchor has been fed, not once the feed reaches the target
     if (!paused_) {
         const bool already_held = rebuffering_.exchange(true);
         rebuffer_since_ = Clock::now();
